@@ -1441,6 +1441,17 @@ select.pill-btn { max-width: 165px; }
       </div>
 
       <div class="settings-card">
+        <div class="section-label">Community</div>
+        <div class="row" style="gap:10px;justify-content:space-around;text-align:center">
+          <div><div id="commVisitors" style="font-size:24px;font-weight:700">—</div><div class="caption">listeners</div></div>
+          <div><div id="commHours" style="font-size:24px;font-weight:700">—</div><div class="caption">hours listened</div></div>
+        </div>
+        <label class="caption" style="display:flex;gap:8px;align-items:center;margin-top:12px;cursor:pointer">
+          <input type="checkbox" id="shareCountsChk"> Include me in these anonymous community totals
+        </label>
+      </div>
+
+      <div class="settings-card">
         <div class="section-label">Display mode</div>
         <div class="mode" style="margin-bottom:18px">
           <button id="lightBtn">Light</button>
@@ -3262,16 +3273,18 @@ let hourlyListenMap = store.get('waveloom_hourly_v1', {});
 setInterval(() => {
   if (!playing || !cur) return;
   const v = listen[cur.id] || (listen[cur.id] = { name: cur.name, sec: 0 });
-  v.sec += 10; listenDirty = true;
+  v.sec += 10; listenDirty = true; pubPending += 10;
   const hr = String(new Date().getHours());
   hourlyListenMap[hr] = (hourlyListenMap[hr] || 0) + 10;
 }, 10000);
 let listenDirty = false;
+var pubPending = Number(store.get('waveloom_pub_pending', 0)) || 0;
 function flushListen() {
   if (!listenDirty) return;
   listenDirty = false;
   store.set('waveloom_listen', listen);
   store.set('waveloom_hourly_v1', hourlyListenMap);
+  store.set('waveloom_pub_pending', pubPending);
 }
 setInterval(flushListen, 30000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushListen(); });
@@ -4210,6 +4223,56 @@ applyKillSwitch();
 setTimeout(checkKillSwitch, 1500);
 setInterval(checkKillSwitch, 15 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkKillSwitch(); });
+
+
+/* ---------- Community totals (anonymous counters) ----------
+   public_stats/visitors  and  public_stats/seconds  are plain numbers.
+   Clients can only ADD small amounts (server-side increment, capped by rules);
+   they can never read or write anyone's personal data. */
+var shareCounts = store.get('waveloom_share_counts', true);
+const PUB_MAX_ADD_SEC = 900;
+async function pubIncrement(field, amount) {
+  const r = await fetch(await fbUrl('public_stats'), {
+    method: 'PATCH',
+    body: JSON.stringify({ [field]: { '.sv': { increment: amount } } })
+  });
+  return r.ok;
+}
+function renderCommunity(d) {
+  if (!d) return;
+  const v = Number(d.visitors) || 0, h = (Number(d.seconds) || 0) / 3600;
+  if ($('commVisitors')) $('commVisitors').textContent = v.toLocaleString();
+  if ($('commHours')) $('commHours').textContent = h >= 100 ? Math.round(h).toLocaleString() : h.toFixed(1);
+}
+async function syncCommunity() {
+  if (!hasFirebase() || appBlocked) return;
+  try {
+    if (shareCounts) {
+      if (!store.get('waveloom_counted_v1', false)) {
+        if (await pubIncrement('visitors', 1)) store.set('waveloom_counted_v1', true);
+      }
+      if (pubPending >= 60) {
+        const send = Math.min(pubPending, PUB_MAX_ADD_SEC);
+        if (await pubIncrement('seconds', send)) { pubPending -= send; store.set('waveloom_pub_pending', pubPending); }
+      }
+    } else if (pubPending) { pubPending = 0; store.set('waveloom_pub_pending', 0); }
+    const r = await fetch(await fbUrl('public_stats'), { cache: 'no-store' });
+    if (r.ok) { const d = await r.json(); if (d) { store.set('waveloom_comm_cache', d); renderCommunity(d); } }
+  } catch {}
+}
+renderCommunity(store.get('waveloom_comm_cache', null));
+if ($('shareCountsChk')) {
+  $('shareCountsChk').checked = shareCounts;
+  $('shareCountsChk').onchange = e => {
+    shareCounts = e.target.checked;
+    store.set('waveloom_share_counts', shareCounts);
+    toast(shareCounts ? 'Included in community totals' : 'Not included in community totals');
+    syncCommunity();
+  };
+}
+setTimeout(syncCommunity, 3000);
+setInterval(syncCommunity, 120000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) syncCommunity(); });
 
 // Handle commands coming from the Android Home Screen Widget
 window.handleWidgetCommand = cmd => {
