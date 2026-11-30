@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F4F6F4">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src https: blob: data:; connect-src https: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -1434,6 +1435,9 @@ select.pill-btn { max-width: 165px; }
           <input type="text" id="listenerNameInput" class="pill-btn" placeholder="Your name (optional)" style="flex:1;background:var(--bg);text-align:left;cursor:text">
           <button class="pill-btn primary" id="saveNameBtn">Save</button>
         </div>
+        <label class="caption" style="display:flex;gap:8px;align-items:center;margin-top:10px;cursor:pointer">
+          <input type="checkbox" id="shareStatsChk"> Share my listening stats (name + hours) with the developer
+        </label>
       </div>
 
       <div class="settings-card">
@@ -1846,6 +1850,20 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 };
 
+/* ---------- Stream URL safety ---------- */
+function isSafeStreamUrl(u) {
+  try {
+    if (typeof u !== 'string' || u.length > 600) return false;
+    const x = new URL(u);
+    if (x.protocol !== 'https:' || x.username || x.password) return false;
+    const h = x.hostname.toLowerCase();
+    if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return false;
+    if (/^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
+    if (h.includes(':') || h === '[::1]') return false;
+    return true;
+  } catch { return false; }
+}
+
 /* ---------- Kerala & Nature Theme System ---------- */
 const THEMES = [
   ['thanal', 'Thanal', 'തണൽ', 'Canopy Emerald', '#F4F6F4', '#132019', '#1E6B4B', '#10241B', '#6EE7B7'],
@@ -1956,6 +1974,16 @@ $('subtabs').addEventListener('click', e => {
 
 /* ---------- Listener Profile Name ---------- */
 let listenerName = store.get('waveloom_listener_name', '');
+let shareStats = store.get('waveloom_share_stats', false);
+if ($('shareStatsChk')) {
+  $('shareStatsChk').checked = shareStats;
+  $('shareStatsChk').onchange = e => {
+    shareStats = e.target.checked;
+    store.set('waveloom_share_stats', shareStats);
+    if (shareStats) syncUserAnalytics(); else deleteMyAnalytics();
+    toast(shareStats ? 'Stats sharing ON' : 'Stats sharing OFF · your data was removed');
+  };
+}
 if ($('listenerNameInput')) $('listenerNameInput').value = listenerName;
 if ($('saveNameBtn')) {
   $('saveNameBtn').onclick = () => {
@@ -2599,13 +2627,14 @@ $('addModal').addEventListener('click', e => { if (e.target === $('addModal')) c
 
 $('addStationForm').onsubmit = e => {
   e.preventDefault();
-  const name = $('csName').value.trim();
+  const name = $('csName').value.trim().slice(0, 60);
   const url = $('csUrl').value.trim();
   const type = $('csType').value;
   if (!name || !url) return;
+  if (!isSafeStreamUrl(url)) { toast('Only secure https:// stream URLs are allowed'); return; }
   const isVid = type === 'TV & Movies' || /\.(mp4|webm)(\?|$)/i.test(url);
   const newSt = {
-    id: 'custom-' + Date.now(),
+    id: 'custom-' + (crypto.randomUUID ? crypto.randomUUID().slice(0, 12) : Date.now()),
     name,
     type,
     tvCat: isVid ? 'Movies' : undefined,
@@ -2714,7 +2743,7 @@ function render() {
     const subTag = isVid ? (st.tvCat || 'Live TV') : st.type;
     return `<div class="cell ${isCur ? 'active' : ''} ${failed.has(st.id) ? 'failed' : ''}" role="button" tabindex="0" data-id="${esc(st.id)}" aria-label="Play ${esc(st.name)}">
       <span class="av" style="--h:${hue(st.name)}">${badgeChar}${st.logo ? `<img src="${esc(st.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>
-      <div class="info"><div class="name">${esc(st.name)}</div><div class="meta">${esc(subTag)} · ${esc(st.detail)}${st.bitrate ? ` · ${st.bitrate}k ${esc(st.codec)}` : ''}${failed.has(st.id) ? ' · offline' : ''}</div></div>${view === 'favourites' ? '<span class="mv"><button data-move="-1" aria-label="Move up">▲</button><button data-move="1" aria-label="Move down">▼</button></span>' : ''}
+      <div class="info"><div class="name">${esc(st.name)}</div><div class="meta">${esc(subTag)} · ${esc(st.detail)}${st.bitrate ? ` · ${Number(st.bitrate) | 0}k ${esc(st.codec)}` : ''}${failed.has(st.id) ? ' · offline' : ''}</div></div>${view === 'favourites' ? '<span class="mv"><button data-move="-1" aria-label="Move up">▲</button><button data-move="1" aria-label="Move down">▼</button></span>' : ''}
       <button class="fav ${isFav ? 'on' : ''}" data-fav="${esc(st.id)}" aria-label="${isFav ? 'Remove from' : 'Add to'} favourites" aria-pressed="${isFav}">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="${isFav ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
       </button></div>`;
@@ -2790,6 +2819,7 @@ function eqStop() {
 /* ---------- Playback (Unified Radio + Live TV Video with Auto-CORS Fallback) ---------- */
 function destroyHls() { if (hls) { hls.destroy(); hls = null; } }
 function playStation(st, allowNoCorsRetry = true) {
+  if (appBlocked) return;
   haptic(12);
   if (recorder && recorder.state === 'recording') recorder.stop();
   if (cur && cur.id === st.id && loaded && !failed.has(st.id)) { togglePlay(); return; }
@@ -2834,6 +2864,8 @@ function playStation(st, allowNoCorsRetry = true) {
     audio.src = st.url;
     startAudio(st, allowNoCorsRetry);
   }
+  pollIcyMetadata(st);
+  try { window.AndroidWidget?.updateStation?.(st.name, st.type); } catch {}
   render();
 }
 
@@ -2867,6 +2899,7 @@ function streamError(st) {
   toast(`${st.name} is offline right now`); render();
 }
 function togglePlay() {
+  if (appBlocked) return;
   haptic(12);
   if (!cur) {
     const list = filtered();
@@ -2886,7 +2919,7 @@ function togglePlay() {
     }).catch(err => { if (err.name !== 'AbortError') streamError(cur); });
   } else {
     if (recorder && recorder.state === 'recording') recorder.stop();
-    audio.pause(); playing = false; updatePlayIcon(); eqStop(); updateLiveBadgeUI(); setStatus('Paused');
+    audio.pause(); playing = false; updatePlayIcon(); eqStop(); updateLiveBadgeUI(); setStatus('Paused'); syncLivePresence();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
   }
 }
@@ -3229,11 +3262,23 @@ let hourlyListenMap = store.get('waveloom_hourly_v1', {});
 setInterval(() => {
   if (!playing || !cur) return;
   const v = listen[cur.id] || (listen[cur.id] = { name: cur.name, sec: 0 });
-  v.sec += 10; store.set('waveloom_listen', listen);
+  v.sec += 10; listenDirty = true;
   const hr = String(new Date().getHours());
   hourlyListenMap[hr] = (hourlyListenMap[hr] || 0) + 10;
-  store.set('waveloom_hourly_v1', hourlyListenMap);
 }, 10000);
+let listenDirty = false;
+function flushListen() {
+  if (!listenDirty) return;
+  listenDirty = false;
+  store.set('waveloom_listen', listen);
+  store.set('waveloom_hourly_v1', hourlyListenMap);
+}
+setInterval(flushListen, 30000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushListen(); });
+window.addEventListener('pagehide', () => {
+  flushListen();
+  if (presenceStation) clearMyPresence(presenceStation, true);
+});
 
 document.addEventListener('click', e => {
   const sg = e.target.closest('[data-suggest]');
@@ -3564,6 +3609,7 @@ seekBar.oninput = () => {
 /* ---------- 2. Auto-Skip Ads / Silence Detector (With Toggle) ---------- */
 let adGuardEnabled = store.get('waveloom_adguard', false);
 let silenceSeconds = 0, adFreqData = null;
+const AD_RE = /\b(advert(isement)?s?|commercial break|ad break|sponsored message)\b|^(ads?|commercials?|promo|sponsor)$/i;
 
 function updateAdGuardUI() {
   const btn = $('adSkipBtn');
@@ -3589,7 +3635,7 @@ setInterval(() => {
     return;
   }
   const nowTitle = ($('icyText')?.textContent || '').toLowerCase();
-  if (/\b(ad|ads|commercial|promo|sponsor|break)\b/.test(nowTitle)) {
+  if (AD_RE.test(nowTitle.trim())) {
     toast('Ad break detected · Switching station…');
     step(1);
     return;
@@ -3598,9 +3644,9 @@ setInterval(() => {
     if (!adFreqData) adFreqData = new Uint8Array(analyser.frequencyBinCount);
     analyser.getByteFrequencyData(adFreqData);
     const avg = adFreqData.reduce((a, b) => a + b, 0) / adFreqData.length;
-    if (avg < 3) {
+    if (avg < 3 && stallTicks === 0 && !audio.seeking && audio.readyState >= 3) {
       silenceSeconds++;
-      if (silenceSeconds >= 6) {
+      if (silenceSeconds >= 12) {
         silenceSeconds = 0;
         toast('Dead air / Silence detected · Skipping station…');
         step(1);
@@ -3612,35 +3658,33 @@ setInterval(() => {
 }, 1000);
 
 /* ---------- 3. Live Song & Program Title (ICY Metadata Fetcher) ---------- */
-let icyTimer = null;
+let icyTimer = null, icyFails = 0;
 async function pollIcyMetadata(st) {
   clearInterval(icyTimer);
+  icyFails = 0;
   $('icyMeta').style.display = 'none';
   $('icyText').textContent = '';
   if (!st || isVideoChannel(st) || /\.m3u8(\?|$)/i.test(st.url)) return;
 
+  const fail = () => { if (++icyFails >= 2) clearInterval(icyTimer); };
   const fetchMeta = async () => {
-    if (!playing || cur?.id !== st.id) return;
+    if (!playing || cur?.id !== st.id || document.hidden) return;
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 5000);
+    let reader = null;
     try {
-      const ctl = new AbortController();
-      setTimeout(() => ctl.abort(), 5000);
-      const res = await fetch(st.url, {
-        headers: { 'Icy-MetaData': '1' },
-        signal: ctl.signal
-      });
+      const res = await fetch(st.url, { headers: { 'Icy-MetaData': '1' }, signal: ctl.signal });
       const metaint = parseInt(res.headers.get('icy-metaint') || '0', 10);
-      if (!metaint || !res.body) { ctl.abort(); return; }
+      if (!metaint || !res.body) { fail(); return; }
 
-      const reader = res.body.getReader();
-      let received = 0, chunks = [];
-      while (received < metaint + 512) {
+      reader = res.body.getReader();
+      let received = 0; const chunks = [];
+      while (received < metaint + 1 + 4080) {
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
         received += value.length;
       }
-      ctl.abort();
-
       const buf = new Uint8Array(received);
       let offset = 0;
       for (const c of chunks) { buf.set(c, offset); offset += c.length; }
@@ -3650,16 +3694,22 @@ async function pollIcyMetadata(st) {
         const metaStr = new TextDecoder().decode(buf.slice(metaint + 1, metaint + 1 + metaLen));
         const match = metaStr.match(/StreamTitle='([^']*)'/);
         if (match && match[1].trim()) {
-          const title = match[1].trim();
+          icyFails = 0;
+          const title = match[1].trim().slice(0, 120);
           $('icyText').textContent = title;
           $('icyMeta').style.display = 'block';
-          if (adGuardEnabled && /\b(ad|ads|commercial|promo|sponsor|break)\b/i.test(title)) {
+          if (adGuardEnabled && AD_RE.test(title)) {
             toast('Commercial detected · Switching station…');
             step(1);
           }
         }
       }
-    } catch {}
+    } catch { fail(); }
+    finally {
+      clearTimeout(to);
+      try { reader && reader.cancel(); } catch {}
+      ctl.abort();
+    }
   };
 
   fetchMeta();
@@ -3672,29 +3722,77 @@ const hasFirebase = () => FIREBASE_DB_URL.includes('firebase') && !FIREBASE_DB_U
 const DEVICE_ID = store.get('waveloom_device_id', 'dev-' + Math.random().toString(36).slice(2, 10));
 store.set('waveloom_device_id', DEVICE_ID);
 
+/* Anonymous Firebase Auth (REST).
+   Firebase Console > Project settings > General > Web API Key
+   and enable Authentication > Sign-in method > Anonymous. */
+const FIREBASE_API_KEY = 'AIzaSyCJls_FCSMwR0PLkycR0xbjKSSX9XMRKc8';
+let fbAuthState = store.get('waveloom_fb_auth', null), fbTokenPromise = null;
+function fbToken() {
+  if (!FIREBASE_API_KEY) return Promise.resolve(null);
+  if (fbAuthState && fbAuthState.exp - 60000 > Date.now()) return Promise.resolve(fbAuthState.idToken);
+  if (fbTokenPromise) return fbTokenPromise;
+  fbTokenPromise = (async () => {
+    try {
+      const now = Date.now();
+      const save = (uid, idToken, refreshToken, secs) => {
+        fbAuthState = { uid, idToken, refreshToken, exp: now + (+secs) * 1000 };
+        store.set('waveloom_fb_auth', fbAuthState);
+        return idToken;
+      };
+      if (fbAuthState?.refreshToken) {
+        try {
+          const r = await fetch(`https://securetoken.googleapis.com/v1/token?key=${FIREBASE_API_KEY}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(fbAuthState.refreshToken)
+          });
+          if (r.ok) { const d = await r.json(); return save(d.user_id, d.id_token, d.refresh_token, d.expires_in); }
+        } catch {}
+        fbAuthState = null;
+      }
+      const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ returnSecureToken: true })
+      });
+      if (!r.ok) return null;
+      const d = await r.json();
+      return save(d.localId, d.idToken, d.refreshToken, d.expiresIn);
+    } catch { return null; }
+    finally { fbTokenPromise = null; }
+  })();
+  return fbTokenPromise;
+}
+const fbDevice = () => (fbAuthState && fbAuthState.uid) || DEVICE_ID;
+async function fbUrl(path) {
+  const t = await fbToken();
+  return `${FIREBASE_DB_URL}/${path}.json` + (t ? `?auth=${encodeURIComponent(t)}` : '');
+}
+
 let liveCountsMap = {};
 let communityOverrides = store.get('waveloom_comm_overrides', {});
 
+let presenceStation = null;
+async function clearMyPresence(stId, keepalive = false) {
+  if (!hasFirebase() || !stId) return;
+  try { await fetch(await fbUrl(`presence/${encodeURIComponent(stId)}/${fbDevice()}`), { method: 'DELETE', keepalive }); } catch {}
+}
 async function syncLivePresence() {
   if (!hasFirebase()) return;
   try {
-    const now = Date.now();
-    if (playing && cur) {
-      await fetch(`${FIREBASE_DB_URL}/presence/${encodeURIComponent(cur.id)}/${DEVICE_ID}.json`, {
-        method: 'PUT',
-        body: JSON.stringify(now)
-      });
+    if (presenceStation && (!playing || !cur || cur.id !== presenceStation)) {
+      const old = presenceStation; presenceStation = null;
+      clearMyPresence(old);
     }
-    const res = await fetch(`${FIREBASE_DB_URL}/presence.json`);
+    if (!playing || !cur) { liveCountsMap = {}; updateLiveBadgeUI(); return; }
+    const now = Date.now(), id = cur.id;
+    await fetch(await fbUrl(`presence/${encodeURIComponent(id)}/${fbDevice()}`), { method: 'PUT', body: JSON.stringify(now) });
+    presenceStation = id;
+    const res = await fetch(await fbUrl(`presence/${encodeURIComponent(id)}`));
     if (res.ok) {
-      const data = await res.json() || {};
-      const counts = {};
-      for (const [stId, users] of Object.entries(data)) {
-        if (!users) continue;
-        const active = Object.values(users).filter(ts => typeof ts === 'number' && (now - ts) < 45000).length;
-        if (active > 0) counts[stId] = active;
-      }
-      liveCountsMap = counts;
+      const users = await res.json() || {};
+      const active = Object.values(users).filter(ts => typeof ts === 'number' && (now - ts) < 45000).length;
+      liveCountsMap = active > 0 ? { [id]: active } : {};
       updateLiveBadgeUI();
     }
   } catch {}
@@ -3713,16 +3811,15 @@ function updateLiveBadgeUI() {
 setInterval(syncLivePresence, 20000);
 
 async function syncUserAnalytics() {
-  if (!hasFirebase() || !playing || !cur) return;
+  if (!hasFirebase() || !shareStats || !playing || !cur) return;
   try {
     const entries = Object.values(listen);
     const totalSec = entries.reduce((sum, x) => sum + (x.sec || 0), 0);
     const topSt = [...entries].sort((a, b) => b.sec - a.sec)[0];
-
-    await fetch(`${FIREBASE_DB_URL}/analytics/${DEVICE_ID}.json`, {
+    await fetch(await fbUrl(`analytics/${fbDevice()}`), {
       method: 'PUT',
       body: JSON.stringify({
-        name: listenerName || DEVICE_ID,
+        name: (listenerName || 'Listener').slice(0, 40),
         totalSec,
         totalHrs: +(totalSec / 3600).toFixed(2),
         topStation: topSt ? topSt.name : cur.name,
@@ -3732,6 +3829,10 @@ async function syncUserAnalytics() {
       })
     });
   } catch {}
+}
+async function deleteMyAnalytics() {
+  if (!hasFirebase()) return;
+  try { await fetch(await fbUrl(`analytics/${fbDevice()}`), { method: 'DELETE' }); } catch {}
 }
 setInterval(syncUserAnalytics, 30000);
 
@@ -3746,39 +3847,7 @@ if ($('versionTapTarget')) {
     if (adminTapCount < 5) return;
     adminTapCount = 0;
     haptic(25);
-    if (!hasFirebase()) { toast('Firebase not configured'); return; }
-    closeSettingsDrawer();
-    $('admUsersList').innerHTML = 'Fetching listener telemetry…';
-    $('adminModal').hidden = false;
-    try {
-      const res = await fetch(`${FIREBASE_DB_URL}/analytics.json`);
-      const data = await res.json() || {};
-      const users = Object.entries(data);
-      const grandSec = users.reduce((s, [, u]) => s + (u.totalSec || 0), 0);
-      $('admTotalUsers').textContent = String(users.length);
-      $('admTotalHours').textContent = `${(grandSec / 3600).toFixed(1)} hrs`;
-
-      const rows = users
-        .sort((a, b) => (b[1].totalSec || 0) - (a[1].totalSec || 0))
-        .map(([id, u]) => {
-          const mins = Math.max(1, Math.round((u.totalSec || 0) / 60));
-          const hrs = ((u.totalSec || 0) / 3600).toFixed(1);
-          const ago = u.lastActive ? new Date(u.lastActive).toLocaleDateString('en-GB', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }) : '—';
-          return `<div class="admin-user-row">
-            <div style="min-width:0;flex:1;padding-right:8px">
-              <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(u.name || id)}</strong>
-              <span style="font-size:.7rem;color:var(--muted)">Top: ${esc(u.topStation || '—')} · ${esc(u.version || '')} · ${ago}</span>
-            </div>
-            <div style="text-align:right;flex-shrink:0">
-              <strong style="color:var(--accent)">${hrs} hrs</strong>
-              <span style="display:block;font-size:.68rem;color:var(--muted)">${mins} mins</span>
-            </div>
-          </div>`;
-        }).join('');
-      $('admUsersList').innerHTML = rows || '<span class="caption">No listener data recorded yet.</span>';
-    } catch {
-      $('admUsersList').innerHTML = '<span class="caption">Failed to load admin analytics.</span>';
-    }
+    toast('Analytics are now viewed in the Firebase Console');
   };
 }
 if ($('closeAdminBtn')) $('closeAdminBtn').onclick = () => { $('adminModal').hidden = true; };
@@ -3786,19 +3855,29 @@ if ($('closeAdminBtn')) $('closeAdminBtn').onclick = () => { $('adminModal').hid
 async function fetchCommunityOverrides() {
   if (!hasFirebase()) return;
   try {
-    const res = await fetch(`${FIREBASE_DB_URL}/overrides.json`);
+    const res = await fetch(await fbUrl('overrides'));
     if (res.ok) {
       const data = await res.json() || {};
       communityOverrides = data;
-      store.set('waveloom_comm_overrides', data);
+      try {
+        const rr = await fetch(await fbUrl('offline_reports'));
+        if (rr.ok) {
+          const rep = await rr.json() || {};
+          for (const [id, devs] of Object.entries(rep)) {
+            const n = devs && typeof devs === 'object' ? Object.keys(devs).length : 0;
+            communityOverrides[id] = { ...(communityOverrides[id] || {}), offlineReports: n };
+          }
+        }
+      } catch {}
+      store.set('waveloom_comm_overrides', communityOverrides);
       applyCommunityOverrides();
     }
 
-    const stRes = await fetch(`${FIREBASE_DB_URL}/remote_stations.json`);
+    const stRes = await fetch(await fbUrl('remote_stations'));
     if (stRes.ok) {
       const remoteData = await stRes.json() || {};
       remoteStations = Object.entries(remoteData)
-        .filter(([, s]) => s && s.name && s.url)
+        .filter(([, s]) => s && typeof s.name === 'string' && s.name.length <= 80 && isSafeStreamUrl(s.url))
         .map(([id, s]) => ({
           id: 'rem-' + id,
           name: s.name,
@@ -3819,7 +3898,7 @@ function applyCommunityOverrides() {
   let changed = false;
   allStations.forEach(st => {
     const ov = communityOverrides[st.id];
-    if (ov && ov.url && ov.url !== st.url) {
+    if (ov && ov.url && ov.url !== st.url && isSafeStreamUrl(ov.url)) {
       st.url = ov.url;
       failed.delete(st.id);
       changed = true;
@@ -3850,10 +3929,9 @@ $('confirmOfflineBtn').onclick = async () => {
 
   if (hasFirebase()) {
     try {
-      const prev = (communityOverrides[stId]?.offlineReports || 0) + 1;
-      await fetch(`${FIREBASE_DB_URL}/overrides/${encodeURIComponent(stId)}.json`, {
-        method: 'PATCH',
-        body: JSON.stringify({ offlineReports: prev, lastReported: Date.now() })
+      await fetch(await fbUrl(`offline_reports/${encodeURIComponent(stId)}/${fbDevice()}`), {
+        method: 'PUT',
+        body: JSON.stringify(Date.now())
       });
     } catch {}
   }
@@ -3864,6 +3942,7 @@ $('submitFixUrlForm').onsubmit = async e => {
   if (!cur) return;
   const newUrl = $('fixStreamUrl').value.trim();
   if (!newUrl) return;
+  if (!isSafeStreamUrl(newUrl)) { toast('Only secure https:// stream URLs are allowed'); return; }
   const st = cur;
   st.url = newUrl;
   failed.delete(st.id);
@@ -3871,13 +3950,13 @@ $('submitFixUrlForm').onsubmit = async e => {
   $('submitFixUrlForm').reset();
   cur = null;
   playStation(st);
-  toast('Stream updated & synced for all users!');
+  toast('Stream updated on this device. Suggestion sent for review.');
 
   if (hasFirebase()) {
     try {
-      await fetch(`${FIREBASE_DB_URL}/overrides/${encodeURIComponent(st.id)}.json`, {
+      await fetch(await fbUrl(`url_suggestions/${encodeURIComponent(st.id)}/${fbDevice()}`), {
         method: 'PUT',
-        body: JSON.stringify({ url: newUrl, offlineReports: 0, updatedAt: Date.now() })
+        body: JSON.stringify({ url: newUrl, at: Date.now() })
       });
     } catch {}
   }
@@ -3929,6 +4008,13 @@ $('closeWrappedBtn').onclick = () => { $('wrappedModal').hidden = true; };
 
 $('shareWrappedImgBtn').onclick = async () => {
   const s = computeWrappedStats();
+  try { await document.fonts.load('700 20px "Noto Sans Malayalam"'); } catch {}
+  const clipText = (t, n) => {
+    try {
+      const g = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t)].map(x => x.segment);
+      return g.length > n ? g.slice(0, n - 1).join('') + '…' : t;
+    } catch { return t.length > n ? t.slice(0, n - 1) + '…' : t; }
+  };
   const canvas = document.createElement('canvas');
   canvas.width = 720;
   canvas.height = 900;
@@ -3942,27 +4028,27 @@ $('shareWrappedImgBtn').onclick = async () => {
   ctx.fillRect(0, 0, 720, 900);
 
   ctx.fillStyle = '#6EE7B7';
-  ctx.font = 'bold 24px sans-serif';
+  ctx.font = 'bold 24px "Noto Sans Malayalam", sans-serif';
   ctx.fillText('WAVELOOM WRAPPED · ' + s.month.toUpperCase(), 54, 86);
 
   ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = '26px sans-serif';
+  ctx.font = '26px "Noto Sans Malayalam", sans-serif';
   ctx.fillText(listenerName ? `${listenerName}'s #1 Channel` : 'My #1 Channel', 54, 175);
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 50px sans-serif';
-  ctx.fillText(s.topName.slice(0, 22), 54, 238);
+  ctx.font = 'bold 50px "Noto Sans Malayalam", sans-serif';
+  ctx.fillText(clipText(s.topName, 22), 54, 238);
 
   const drawBox = (x, y, label, val) => {
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
     ctx.beginPath();
-    ctx.roundRect(x, y, 295, 160, 22);
+    if (ctx.roundRect) ctx.roundRect(x, y, 295, 160, 22); else ctx.rect(x, y, 295, 160);
     ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.font = 'bold 20px sans-serif';
+    ctx.font = 'bold 20px "Noto Sans Malayalam", sans-serif';
     ctx.fillText(label.toUpperCase(), x + 24, y + 52);
     ctx.fillStyle = '#6EE7B7';
-    ctx.font = 'bold 40px sans-serif';
+    ctx.font = 'bold 40px "Noto Sans Malayalam", sans-serif';
     ctx.fillText(val, x + 24, y + 115);
   };
 
@@ -3972,7 +4058,7 @@ $('shareWrappedImgBtn').onclick = async () => {
   drawBox(371, 510, 'Listener Vibe', s.vibe);
 
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
-  ctx.font = '24px sans-serif';
+  ctx.font = '24px "Noto Sans Malayalam", sans-serif';
   ctx.fillText('Waveloom · Radio & Live TV Studio', 54, 830);
 
   canvas.toBlob(async blob => {
@@ -3989,8 +4075,8 @@ const GITHUB_REPO = 'midhunmalayil1998-debug/waveloom';
 if ($('appVerLabel')) $('appVerLabel').textContent = CURRENT_APP_VERSION;
 
 function isNewerVersion(latest, current) {
-  const a = latest.replace(/^v/i, '').split('.').map(Number);
-  const b = current.replace(/^v/i, '').split('.').map(Number);
+  const a = latest.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const b = current.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] || 0, y = b[i] || 0;
     if (x > y) return true;
@@ -4021,11 +4107,12 @@ async function checkAppUpdate(manual = false) {
 
     if (latestVersion && isNewerVersion(latestVersion, CURRENT_APP_VERSION)) {
       const apkAsset = (data.assets || []).find(a => a.name.toLowerCase().endsWith('.apk'));
-      const downloadUrl = apkAsset ? apkAsset.browser_download_url : data.html_url;
+      let downloadUrl = apkAsset ? apkAsset.browser_download_url : data.html_url;
+      if (!/^https:\/\/(github\.com|objects\.githubusercontent\.com)\//.test(downloadUrl || '')) downloadUrl = `https://github.com/${GITHUB_REPO}/releases/latest`;
       if (note) note.innerHTML = `New update <strong>${esc(latestVersion)}</strong> available! <a href="${esc(downloadUrl)}" target="_blank" class="link">Download APK</a>`;
 
-      if (confirm(`Waveloom ${latestVersion} is available!\n\n${data.body || 'New features & improvements.'}\n\nDownload update now?`)) {
-        window.open(downloadUrl, '_system');
+      if (confirm(`Waveloom ${latestVersion} is available!\n\n${String(data.body || 'New features & improvements.').slice(0, 300)}\n\nDownload update now?`)) {
+        window.open(downloadUrl, (window.Capacitor || window.cordova) ? '_system' : '_blank', 'noopener');
       }
     } else if (manual) {
       toast(`You are on the latest version (${CURRENT_APP_VERSION})`);
@@ -4042,20 +4129,91 @@ async function checkAppUpdate(manual = false) {
 }
 
 if ($('checkUpdateBtn')) $('checkUpdateBtn').onclick = () => checkAppUpdate(true);
-setTimeout(() => { if (navigator.onLine) checkAppUpdate(false); }, 4500);
+setTimeout(() => {
+  if (!navigator.onLine) return;
+  if (Date.now() - store.get('waveloom_upd_ts', 0) < 24 * 3600 * 1000) return;
+  store.set('waveloom_upd_ts', Date.now());
+  checkAppUpdate(false);
+}, 4500);
 
-// Hook ICY poller & Android Widget updater into playStation
-const _origPlayStation = playStation;
-playStation = function(st, allowNoCorsRetry = true) {
-  _origPlayStation(st, allowNoCorsRetry);
-  pollIcyMetadata(st);
-  if (window.AndroidWidget && window.AndroidWidget.updateStation) {
-    window.AndroidWidget.updateStation(st.name, st.type);
+
+
+/* ---------- Remote kill switch ----------
+   Firebase Realtime DB node  app_config  (edit in Console only):
+     enabled      : true | false   (false = app shows "unavailable" and stops)
+     message      : text shown on the block screen
+     min_version  : e.g. "1.8.0"   (older versions must update)
+   If the app cannot verify its status for KS_GRACE_DAYS it also blocks. */
+var appBlocked = false;
+const KS_KEY = 'waveloom_ks_v1', KS_GRACE_DAYS = 14;
+
+function showKillScreen(title, msg, updateUrl) {
+  appBlocked = true;
+  try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch {}
+  try { clearInterval(icyTimer); } catch {}
+  let o = document.getElementById('killScreen');
+  if (!o) { o = document.createElement('div'); o.id = 'killScreen'; document.body.appendChild(o); }
+  o.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0b0b10;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px;text-align:center;font-family:system-ui,sans-serif';
+  o.textContent = '';
+  const h = document.createElement('div'); h.style.cssText = 'font-size:22px;font-weight:700'; h.textContent = title;
+  const p = document.createElement('div'); p.style.cssText = 'font-size:15px;opacity:.75;max-width:420px;line-height:1.5'; p.textContent = msg;
+  o.append(h, p);
+  if (updateUrl) {
+    const a = document.createElement('a');
+    a.href = updateUrl; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Download update';
+    a.style.cssText = 'margin-top:8px;padding:12px 22px;border-radius:999px;background:#fff;color:#000;font-weight:600;text-decoration:none';
+    o.append(a);
   }
-};
+  document.body.style.overflow = 'hidden';
+}
+function hideKillScreen() {
+  const o = document.getElementById('killScreen');
+  if (o) o.remove();
+  appBlocked = false;
+  document.body.style.overflow = '';
+}
+function applyKillSwitch() {
+  const k = store.get(KS_KEY, null);
+  if (!k) return false;
+  const stale = Date.now() - (k.ok || k.first || Date.now()) > KS_GRACE_DAYS * 864e5;
+  if (k.enabled === false) { showKillScreen('Waveloom is unavailable', k.message || 'This app is no longer available.'); return true; }
+  if (k.minVersion && isNewerVersion(k.minVersion, CURRENT_APP_VERSION)) {
+    showKillScreen('Update required', k.message || 'Please install the latest version to continue.', `https://github.com/${GITHUB_REPO}/releases/latest`);
+    return true;
+  }
+  if (stale) { showKillScreen('Connection required', 'Please connect to the internet to verify the app status.'); return true; }
+  if (appBlocked) hideKillScreen();
+  return false;
+}
+async function checkKillSwitch() {
+  let k = store.get(KS_KEY, null) || { enabled: true };
+  if (!k.first) k.first = Date.now();
+  try {
+    if (hasFirebase()) {
+      const r = await fetch(await fbUrl('app_config'), { cache: 'no-store' });
+      if (r.ok) {
+        const c = await r.json();
+        k = {
+          ...k,
+          enabled: !(c && c.enabled === false),
+          message: String((c && c.message) || '').slice(0, 200),
+          minVersion: String((c && c.min_version) || '').slice(0, 20),
+          ok: Date.now()
+        };
+      }
+    }
+  } catch {}
+  store.set(KS_KEY, k);
+  return applyKillSwitch();
+}
+applyKillSwitch();
+setTimeout(checkKillSwitch, 1500);
+setInterval(checkKillSwitch, 15 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkKillSwitch(); });
 
 // Handle commands coming from the Android Home Screen Widget
 window.handleWidgetCommand = cmd => {
+  if (appBlocked) return;
   if (cmd === 'toggle') togglePlay();
   else if (cmd === 'next') step(1);
   else if (cmd === 'prev') step(-1);
